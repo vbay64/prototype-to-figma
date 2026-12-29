@@ -64,7 +64,7 @@ ul{margin:0;padding-left:16px;overflow-wrap:anywhere}
 </main>
 <footer>
   <p id="error" role="alert" hidden></p>
-  <p id="status" class="muted" role="status">No design chosen yet.</p>
+  <p id="status" class="muted" role="status">No design chosen yet. (Version 1.1)</p>
   <button id="go" class="primary" type="button" disabled>Convert to Figma layers</button>
 </footer>
 
@@ -1217,9 +1217,12 @@ function noteLayer(n) {
 
 /* ---- talking to Figma ---- */
 var seq = 0, waiting = {};
-function send(m) { m.seq = ++seq; return new Promise(function (ok, no) { waiting[m.seq] = [ok, no]; parent.postMessage({ pluginMessage: m }, '*'); }); }
+function send(m) { m.seq = ++seq; return new Promise(function (ok, no) {
+  var id = m.seq, t = setTimeout(function () { delete waiting[id]; no(new Error('Figma stopped answering (step: ' + m.type + '). Close the plugin, run it again, and try one artboard at a time.')); }, m.type === 'board' ? 180000 : 60000);
+  waiting[id] = [function (v) { clearTimeout(t); ok(v); }, function (e) { clearTimeout(t); no(e); }]; parent.postMessage({ pluginMessage: m }, '*'); }); }
 addEventListener('message', function (e) {
-  if (e.source !== parent) return;                       // ignore anything a design might send
+  // Figma's replies come from an outer window, not always the direct parent, so only the preview is refused.
+  var pv = document.querySelector('#stage iframe'); if (pv && e.source === pv.contentWindow) return;
   var m = e.data && e.data.pluginMessage; if (!m || !waiting[m.re]) return;
   var w = waiting[m.re]; delete waiting[m.re]; if (m.error) w[1](new Error(m.error)); else w[0](m.result);
 });
@@ -1283,6 +1286,7 @@ $('go').onclick = async function () {
     var only = used.length === 1 ? [] : used, key = function (b) { return only.length ? b.page : ''; };
     if ($('onotes').checked && list.length === P.boards.length) P.notes.forEach(function (n) { var l = noteLayer(n); if (l) notes.push({ title: l.name === 'Title' ? l.children[0].name : 'Note', x: +n.x || 0, y: +n.y || 0, page: n.page != null ? String(n.page) : (P.pages[0] || {}).id || '', root: l }); else if (n.kind) problems.push('Shapes and pictures loose on the canvas were not imported.'); });
     list.concat(notes).forEach(function (b) { var k = key(b); minX[k] = Math.min(minX[k] == null ? 1e9 : minX[k], b.x); minY[k] = Math.min(minY[k] == null ? 1e9 : minY[k], b.y); });
+    status('Starting: reading your Figma fonts…');
     await send({ type: 'begin', name: P.name, pages: only, options: { autoLayout: $('oauto').checked, newPage: $('opage').checked } });
     for (var i = 0; i < list.length; i++) {
       var b = list[i]; status('Converting ' + (i + 1) + ' of ' + list.length + ': ' + b.title);

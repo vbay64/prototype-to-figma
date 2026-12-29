@@ -1,5 +1,3 @@
-# prototype-to-figma
-convert claude artifacts/prototypes to figma
 # Claude Design to Figma
 
 A Figma plugin that turns Claude design artifacts into editable Figma layers.
