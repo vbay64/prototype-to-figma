@@ -1,0 +1,20 @@
+{
+  "name": "Claude Design to Figma",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": {
+    "allowedDomains": [
+      "https://fonts.googleapis.com",
+      "https://fonts.gstatic.com",
+      "https://cdnjs.cloudflare.com",
+      "https://cdn.jsdelivr.net",
+      "https://unpkg.com",
+      "https://esm.sh",
+      "https://cdn.tailwindcss.com"
+    ],
+    "reasoning": "Imported designs load their web fonts, and some HTML artifacts load libraries, from these hosts so they can be measured. Your designs are never uploaded."
+  }
+}
