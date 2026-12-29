@@ -13,10 +13,11 @@ No build step, no account, nothing uploaded.
 ## Use
 
 1. In Claude, open the design: Share > Export > Entire project. You get a .zip.
+   The HTML export works too.
 2. In Figma: Plugins > Development > Claude Design to Figma.
 3. Drop the .zip on the plugin and press Convert.
 
-Works with: Design canvases (.zip or .dc.html), HTML pages, and single-file React
+Works with: Design canvases (.zip, HTML export or .dc.html), HTML pages, and single-file React
 artifacts (.jsx, .tsx). You can also paste any of these, or SVG code.
 
 ## Files

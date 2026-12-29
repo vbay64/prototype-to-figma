@@ -37,7 +37,7 @@ ul{margin:0;padding-left:16px;overflow-wrap:anywhere}
   <section id="pick" aria-label="Choose a design">
     <div id="drop">
       <p><strong>Drop any Claude design here</strong></p>
-      <p class="muted">In Claude: Share › Export › Entire project (.zip). HTML pages, .dc.html files and React artifacts (.jsx, .tsx) work too.</p>
+      <p class="muted">In Claude: Share › Export › Entire project (.zip). The HTML export, .dc.html files and React artifacts (.jsx, .tsx) work too.</p>
       <button id="browse" type="button">Choose files</button>
       <input id="file" type="file" multiple hidden accept=".zip,.jsx,.tsx,.html,.htm,.json,.css,.js,.png,.jpg,.jpeg,.gif,.webp,.svg,.woff,.woff2,.ttf,.otf">
     </div>
@@ -64,7 +64,7 @@ ul{margin:0;padding-left:16px;overflow-wrap:anywhere}
 </main>
 <footer>
   <p id="error" role="alert" hidden></p>
-  <p id="status" class="muted" role="status">No design chosen yet. (Version 1.1)</p>
+  <p id="status" class="muted" role="status">No design chosen yet. (Version 1.2)</p>
   <button id="go" class="primary" type="button" disabled>Convert to Figma layers</button>
 </footer>
 
@@ -129,7 +129,7 @@ function dcRuntime() {
     }
     if (node.nodeType !== 1) return;
     var tag = node.localName, get = function (a) { return node.hasAttribute(a) ? value(node.getAttribute(a), scope) : undefined; };
-    if (tag === 'helmet') {
+    if (tag === 'helmet' || tag === 'sc-helmet') {
       for (var h = node.firstElementChild; h; h = h.nextElementSibling) {
         var key = h.outerHTML;
         if (render.seen[key]) continue;
@@ -151,8 +151,8 @@ function dcRuntime() {
     if (tag === 'dc-import') {
       var props = {}, name = String(get('name') || '').replace(/^.*\//, '').replace(/\.dc\.html$/, '');
       Array.from(node.attributes).forEach(function (a) {
-        if (/^(name|style|class|hint-)/.test(a.name)) return;
-        props[camel(a.name)] = value(a.value, scope);
+        if (/^(name|style|class|hint-|data-dc)/.test(a.name)) return;
+        props[camel(a.name.replace(/^sc-camel-/, ''))] = value(a.value, scope);
       });
       var box = document.createElement('div');
       if (node.hasAttribute('style')) box.setAttribute('style', value(node.getAttribute('style'), scope)); else box.style.display = 'contents';
@@ -167,10 +167,17 @@ function dcRuntime() {
       var ph = document.createElement('div'); out.appendChild(ph); placeholder(node, ph, get('name') || get('component') || 'Component'); return;
     }
     if (tag === 'script') return;
-    var real = tag.indexOf('dcx-') === 0 ? tag.slice(4) : tag;
+    var real = tag.indexOf('dcx-') === 0 ? tag.slice(4) : tag.indexOf('sc-raw-') === 0 ? tag.slice(7) : tag, inSvg = /svg$/.test(node.namespaceURI);
     var el = document.createElementNS(node.namespaceURI, real);
     Array.from(node.attributes).forEach(function (a) {
       var v = value(a.value, scope), n = a.name;
+      if (n.indexOf('sc-camel-') === 0) {
+        n = camel(n.slice(9));
+        if (n === 'xlinkHref') n = 'href';
+        else if (!inSvg) n = n.toLowerCase();
+        else if (!/^(viewBox|preserveAspectRatio|gradientUnits|gradientTransform|patternUnits|patternContentUnits|patternTransform|clipPathUnits|maskUnits|maskContentUnits|markerWidth|markerHeight|markerUnits|spreadMethod|startOffset|textLength|lengthAdjust|pathLength|refX|refY|stdDeviation|filterUnits|primitiveUnits|baseFrequency|numOctaves|className)$/.test(n) && !/^on/.test(n)) n = n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); });
+        if (n === 'className') n = 'class';
+      }
       if (n === 'ref') { if (typeof v === 'function') v(el); else if (v && typeof v === 'object') v.current = el; return; }
       if (/^on[a-z]/i.test(n) || typeof v === 'function') return;
       if (n === 'style' && v && typeof v === 'object') v = styleText(v);
@@ -776,7 +783,7 @@ function capture(opt) {
       var src = tag === 'img' ? el.currentSrc || el.src : tag === 'video' ? el.poster : '', fit = { cover: 'FILL', contain: 'FIT', 'scale-down': 'FIT', none: 'FILL' }[cs.objectFit] || 'CROP';
       if (tag === 'canvas') { try { src = el.toDataURL('image/png'); fit = 'CROP'; } catch (e) { src = ''; } }
       if (src) d.fills.push({ type: 'IMAGE', id: image(src), scaleMode: fit });
-      else { d.fills = placeholder(0, 0, 0, 0).fills; warn('Videos and embedded frames are shown as grey boxes.'); }
+      else { d.fills = placeholder(0, 0, 0, 0).fills; warn(tag === 'iframe' ? 'An embedded page (iframe) could not be opened, so it is a grey box.' : 'Videos are shown as grey boxes.'); }
       return [d];
     }
     if (tag === 'input' || tag === 'textarea' || tag === 'select') { if (!hidden) control(el, cs, d, ctx); return hidden ? [] : [d]; }
@@ -1015,11 +1022,61 @@ async function unzip(buf) {
   return files;
 }
 
+/* ---- Claude's single-file HTML export ----
+ * One page that holds every artboard compressed: a manifest of assets by id, a template,
+ * and (for several artboards) a viewer with one <iframe src="about:blank#id"> each. */
+var MIMES = {}, EXT = {};
+function part(html, name) { var m = new RegExp('<script[^>]*type="__bundler/' + name + '"[^>]*>([\\s\\S]*?)<\\/script>').exec(html); return m ? JSON.parse(m[1]) : null; }
+function isBundle(html) { return html.indexOf('type="__bundler/manifest"') > 0 && html.indexOf('type="__bundler/template"') > 0; }
+async function unbundle(html, files) {
+  var man = part(html, 'manifest') || {}, order = part(html, 'page_order') || [], pages = {}, ids = Object.keys(man);
+  for (var i = 0; i < ids.length; i++) {
+    var a = man[ids[i]], s = atob(a.data), b = new Uint8Array(s.length);
+    for (var j = 0; j < s.length; j++) b[j] = s.charCodeAt(j);
+    if (a.compressed) b = new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+    if (order.indexOf(ids[i]) >= 0) pages[ids[i]] = dec.decode(b); else { files[ids[i]] = b; MIMES[ids[i]] = String(a.mime || '').split(';')[0]; }
+  }
+  (part(html, 'ext_resources') || []).forEach(function (r) {
+    if (!files[r.uuid]) return;
+    if (/\.dc\.html$/.test(r.id)) files['components/' + decodeURIComponent(base(r.id))] = files[r.uuid]; else EXT[r.id] = r.uuid;
+  });
+  return { template: part(html, 'template') || '', pages: pages };
+}
+async function openBundles(files) {
+  var boards = [], enc = new TextEncoder(), names = Object.keys(files).filter(function (p) { return /\.html?$/i.test(p) && !/\.dc\.html$/i.test(p); }), n = 0;
+  async function add(html, all, info) {
+    if (isBundle(html)) {
+      var u = await unbundle(html, files); all = Object.assign({}, all, u.pages); html = u.template;
+    }
+    var frames = (html.match(/<iframe\b[^>]*>/gi) || []).filter(function (t) { return /about:blank#/.test(attr(t, 'src') || ''); });
+    if (frames.length && !/<x-dc\b/i.test(html)) {
+      for (var i = 0; i < frames.length; i++) {
+        var t = frames[i], id = attr(t, 'src').split('#')[1], r = /border-radius:\s*([\d.]+)px/.exec(attr(t, 'style') || '');
+        if (all[id]) await add(all[id], all, { title: decodeEntities(attr(t, 'title') || 'Artboard ' + (n + 1)), w: +attr(t, 'width') || 0, h: +attr(t, 'height') || 0, radius: r ? +r[1] : 0 });
+      }
+      return;
+    }
+    var dc = /<x-dc\b/i.test(html), path = 'artboard-' + (++n) + (dc ? '.dc.html' : '.html'), pv = propsOf(html).$preview || {}, tt = /<title[^>]*>([^<]*)/i.exec(html);
+    files[path] = enc.encode(html);
+    boards.push({ path: path, title: info && info.title || (tt && decodeEntities(tt[1].trim())) || 'Artboard ' + n, w: info && info.w || pv.width || 0, h: info && info.h || pv.height || 900, grow: !(info && info.h || pv.height), radius: info && info.radius || 0, y: 0 });
+  }
+  for (var k = 0; k < names.length; k++) {
+    var h = dec.decode(files[names[k]]); if (!isBundle(h)) continue;
+    delete files[names[k]]; await add(h, {}, null);
+  }
+  var x = 0; boards.forEach(function (b) { if (!b.w) { b.plain = true; return; } b.x = x; x += b.w + 80; });
+  return boards;
+}
+
 /* ---- project model ---- */
 function base(p) { return p.replace(/^.*\//, ''); }
 function dir(p) { return p.indexOf('/') < 0 ? '' : p.replace(/[^/]*$/, ''); }
 function decodeEntities(s) { var t = document.createElement('textarea'); t.innerHTML = s; return t.value; }
 
+async function openProject(files, name) {
+  var real = Object.keys(files).some(function (p) { return /\.dc\.html$/i.test(p); }), b = real ? [] : await openBundles(files);
+  return b.length ? { name: name, files: files, boards: b.map(function (o) { o.page = ''; return o; }), notes: [], pages: [] } : readProject(files, name);
+}
 function readProject(files, name) {
   var paths = Object.keys(files).filter(function (p) { return !/(^|\/)(ds|artifact-type|node_modules)\//.test(p); });
   var dcs = paths.filter(function (p) { return /\.dc\.html$/i.test(p); }), P = { name: name, files: files, boards: [], notes: [], pages: [], dc: dcs.length > 0 };
@@ -1065,6 +1122,7 @@ function propsOf(src) {
 /* ---- assets: everything local becomes a data: address ---- */
 var MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml', woff: 'font/woff', woff2: 'font/woff2', ttf: 'font/ttf', otf: 'font/otf' };
 function mimeOf(path, b) {
+  if (MIMES[path]) return /^(image|font|application\/(x-)?font|application\/vnd)/.test(MIMES[path]) ? MIMES[path] : null;
   var e = (/\.(\w+)$/.exec(path) || [])[1];
   if (e && MIME[e.toLowerCase()]) return MIME[e.toLowerCase()];
   if (b[0] === 0x89 && b[1] === 0x50) return MIME.png;
@@ -1096,7 +1154,7 @@ function inlineAssets(P, text, from) {
   var swap = function (ref) { var f = find(P, ref, from); return (f && dataUri(P, f)) || null; };
   return text
     .replace(/url\(\s*(["']?)([^"')]+)\1\s*\)/g, function (all, q, r) { var d = swap(r); return d ? 'url(' + q + d + q + ')' : all; })
-    .replace(/(["'`])((?:\/_blob\/[\w-]+)|(?:[\w./%-]+\.(?:png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)))\1/gi, function (all, q, r) { var d = swap(r); return d ? q + d + q : all; });
+    .replace(/(["'`])((?:\/_blob\/[\w-]+)|(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})|(?:[\w./%-]+\.(?:png|jpe?g|gif|webp|avif|svg|woff2?|ttf|otf)))\1/gi, function (all, q, r) { var d = swap(r); return d ? q + d + q : all; });
 }
 function inlineCss(P, path, depth) {
   var css = dec.decode(P.files[path]);
@@ -1104,15 +1162,17 @@ function inlineCss(P, path, depth) {
   return inlineAssets(P, css, path).replace(/<\/style/gi, '<\\/style');
 }
 function attr(tag, n) { var m = new RegExp('\\b' + n + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')', 'i').exec(tag); return m ? (m[1] != null ? m[1] : m[2]) : null; }
-function inlineFiles(P, html, from) {
+function inlineFiles(P, html, from, isDc) {
   html = html.replace(/<link\b[^>]*>/gi, function (t) {
     if (!/stylesheet/i.test(attr(t, 'rel') || '')) return t;
-    var f = find(P, attr(t, 'href') || '', from); return f ? '<style>' + inlineCss(P, f, 0) + '</style>' : t;
+    var href = attr(t, 'href') || '', f = EXT[decodeEntities(href)] || find(P, href, from); return f ? '<style>' + inlineCss(P, f, 0) + '</style>' : t;
   });
   html = html.replace(/<script\b([^>]*)>\s*<\/script>/gi, function (t, at) {
     var src = attr(t, 'src'); if (!src) return t;
-    if (/(^|\/)support\.js$/.test(src)) return '';
+    if (/(^|\/)(support|open-from-disk)\.js$/.test(src) || isDc && /\/(react|react-dom|@babel\/standalone)@/.test(src)) return '';
     var f = find(P, src, from); if (!f) return t;
+    // The plugin renders design components itself, so the export's own runtime stays out.
+    if (isDc && /dc-runtime|DCLogic|react(-dom)?\.production/.test(dec.decode(P.files[f]))) return '';
     return '<script' + at.replace(/\bsrc\s*=\s*("[^"]*"|'[^']*')/i, '') + '>' + dec.decode(P.files[f]).replace(/<\/script/gi, '<\\/script') + '<\/script>';
   });
   return inlineAssets(P, html, from);
@@ -1129,11 +1189,16 @@ function parseDc(P, path) {
   var body = src.slice(a.index + a[0].length, z), head = src.slice(0, a.index), rest = src.slice(z);
   // The HTML parser throws template tags out of tables, so table tags travel under an alias.
   body = body.replace(/<col\b([^>]*?)\/?>/gi, '<dcx-col$1></dcx-col>').replace(/<(\/?)(table|thead|tbody|tfoot|tr|td|th|caption|colgroup|select|option|optgroup)\b/gi, function (_, s, t) { return '<' + s + 'dcx-' + t.toLowerCase(); });
+  body = body.replace(/<sc-raw-col\b([^>]*?)\/?>(?!<\/sc-raw-col)/gi, '<sc-raw-col$1></sc-raw-col>');
+  // HTML lower-cases attribute names, so mixed-case ones (viewBox, strokeWidth) travel encoded.
+  body = body.replace(/<[a-z][\w:-]*(?:\s+[^\s=>"'\/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+))?)*\s*\/?>/gi, function (t) {
+    return t.replace(/(\s)([^\s=>"'\/]+)(\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+))/g, function (all, sp, n, v) { return /[A-Z]/.test(n) ? sp + 'sc-camel-' + n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }) + v : all; });
+  });
   var code = /<script\b[^>]*\bdata-dc-script\b[^>]*>([\s\S]*?)<\/script>/i.exec(rest) || /<script\b[^>]*\bdata-dc-script\b[^>]*>([\s\S]*?)<\/script>/i.exec(head);
   var pr = propsOf(src), defs = {}; Object.keys(pr).forEach(function (k) { if (k[0] !== '$' && pr[k] && pr[k]['default'] !== undefined) defs[k] = pr[k]['default']; });
   var extra = (head.match(/<link\b[^>]*>|<style\b[\s\S]*?<\/style>|<script\b[^>]*src[^>]*>\s*<\/script>/gi) || []).join('\n');
   return {
-    tpl: inlineFiles(P, body, path), code: code ? inlineAssets(P, code[1], path) : '', defs: defs, head: inlineFiles(P, extra, path),
+    tpl: inlineFiles(P, body, path), code: code ? inlineAssets(P, code[1], path) : '', defs: defs, head: inlineFiles(P, extra, path, true),
     lang: (/<html[^>]*\blang="([\w-]+)"/i.exec(head) || [])[1] || 'en', deps: (body.match(/<dc-import\b[^>]*\bname="([^"{]+)"/gi) || []).map(function (t) { return attr(t, 'name'); })
   };
 }
@@ -1141,9 +1206,8 @@ function parseDc(P, path) {
 function previewDoc(P, b, opt) {
   var src = dec.decode(P.files[b.path]), cap = js('(' + capture + ')(' + json(opt) + ')');
   if (/\.[jt]sx$/i.test(b.path)) return reactDoc(P, b, cap);
-  if (b.plain) {
-    // Exported pages carry their own runtime; a raw .dc.html saved as .html does not.
-    if (/<x-dc\b/i.test(src) && !/DCLogic\s*=|class\s+DCLogic|function\s+DCLogic/.test(src)) return dcDoc(P, b, cap);
+  if (b.plain || !/\.dc\.html$/i.test(b.path)) {
+    if (/<x-dc\b/i.test(src)) return dcDoc(P, b, cap);
     var h = inlineFiles(P, src, b.path);
     if (!/<!doctype/i.test(h)) h = '<!doctype html>' + h;
     var i = h.toLowerCase().lastIndexOf('</body>');
@@ -1181,7 +1245,7 @@ function dcDoc(P, b, cap) {
     // Names chosen at run time ({{ item.component }}) need every component on hand.
     if (/<dc-import\b[^>]*\bname="[^"]*\{\{/.test(d.tpl)) Object.keys(P.files).forEach(function (p) { if (/\.dc\.html$/.test(p)) queue.push([base(p).replace(/\.dc\.html$/, ''), p]); });
   }
-  return '<!doctype html><html lang="' + lang + '"><head><meta charset="utf-8"><style>body{margin:0}</style>' + js('window.__ISSUES=[];window.__TPL=' + json(tpl) + ';window.__PROPS=' + json(defs)) + js('(' + dcRuntime + ')()') + heads + '</head><body>' + codes + js('(function(){var s=document.currentScript,h=document.body;__dc.mount(' + json(me) + ',{},h)})()') + cap + '</body></html>';
+  return '<!doctype html><html lang="' + lang + '"><head><meta charset="utf-8"><style>body{margin:0}</style>' + js('window.__ISSUES=[];window.__TPL=' + json(tpl) + ';window.__PROPS=' + json(defs)) + js('(' + dcRuntime + ')()') + heads + '</head><body>' + codes + js('(function(){var s=document.currentScript,h=document.body;__dc.mount(' + json(me) + ',' + json(defs[me] || {}) + ',h)})()') + cap + '</body></html>';
 }
 
 function measureBoard(P, b, i) {
@@ -1256,7 +1320,7 @@ async function take(list) {
       if (/\.zip$/i.test(f.name)) Object.assign(files, await unzip(await f.arrayBuffer())); else files[f.webkitRelativePath || f.name] = new Uint8Array(await f.arrayBuffer());
       name = name || f.name.replace(/(\.dc)?\.\w+$/, '');
     }
-    show(readProject(files, name || 'Imported design'));
+    show(await openProject(files, name || 'Imported design'));
   } catch (e) { fail(e.message); status('No design chosen yet.'); }
 }
 $('browse').onclick = function () { $('file').click(); };
@@ -1264,7 +1328,7 @@ $('file').onchange = function () { if (this.files.length) take(this.files); };
 addEventListener('dragover', function (e) { e.preventDefault(); $('drop').classList.add('over'); });
 addEventListener('dragleave', function (e) { if (!e.relatedTarget) $('drop').classList.remove('over'); });
 addEventListener('drop', function (e) { e.preventDefault(); $('drop').classList.remove('over'); if (e.dataTransfer.files.length) take(e.dataTransfer.files); });
-$('usecode').onclick = function () {
+$('usecode').onclick = async function () {
   var s = $('code').value.trim();
   if (!s) return fail('Paste the code first.');
   if (/^https?:\/\/\S+$/.test(s)) return fail('A link can\'t be opened from here because artifacts are private. In Claude use Share › Export › Entire project, then drop the .zip here.');
@@ -1272,7 +1336,7 @@ $('usecode').onclick = function () {
   var svg = /^(<\?xml[^>]*>\s*)?<svg\b/i.test(s), react = /\bexport\s+default\b/.test(s) && !/<html\b|<x-dc\b/i.test(s);
   if (svg) s = '<!doctype html><body style="margin:0">' + s.replace(/^<\?xml[^>]*>/, '') + '</body>';
   var f = {}; f[/<x-dc\b/i.test(s) ? 'Main.dc.html' : react ? 'Pasted design.tsx' : 'Pasted design.html'] = new TextEncoder().encode(s);
-  try { show(readProject(f, 'Pasted design')); } catch (e) { fail(e.message); }
+  try { show(await openProject(f, 'Pasted design')); } catch (e) { fail(e.message); }
 };
 
 $('go').onclick = async function () {
